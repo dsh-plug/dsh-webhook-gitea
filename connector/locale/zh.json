@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gitea 连接器",
+    "description": "把 DeepSeek Harness 接到私有化 Gitea：向导配置、自动创建 webhook、按配置把事件变成评审会话。"
+  }
+}

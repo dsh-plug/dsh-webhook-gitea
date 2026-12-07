@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gitea connector",
+    "description": "Connect DeepSeek Harness to a private Gitea: guided setup, automatic webhook provisioning, and config-driven review Sessions."
+  }
+}

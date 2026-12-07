@@ -1,0 +1,38 @@
+# Gitea connector composition.
+#
+# Two realms on purpose:
+#   - the connector row lives in the main context so its wizard API is
+#     same-origin with the Harness UI;
+#   - the webhook ingress lives in a group that isolates only `webServer`, so
+#     the public webhook port is never the UI port.
+#
+# `DSH_GITEA_WEBHOOK_SECRET` is written by the wizard through the credential
+# service; the adapter re-resolves it on every delivery, so rotation needs no
+# restart.
+
+- insert:
+    - id: gitea-connector-runtime
+      name: '@deepseek-ai/dsh-webhook'
+
+    - id: gitea-connector
+      name: './src/index.js'
+
+    - id: gitea-connector-ingress
+      name: cordis:group
+      group: true
+      isolate:
+        webServer: true
+      config:
+        - id: gitea-connector-webserver
+          name: '@deepseek-ai/dsh-host-webserver'
+          config:
+            host: '127.0.0.1'
+            port: 3081
+
+        - id: gitea-connector-adapter
+          name: './src/adapter.js'
+          config:
+            source: primary-gitea
+            path: /gitea
+            secretEnv: DSH_GITEA_WEBHOOK_SECRET
+            maxBodyBytes: 1048576

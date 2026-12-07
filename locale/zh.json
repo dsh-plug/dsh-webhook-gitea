@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gitea Webhook",
+    "description": "验证签名的 Gitea HTTP Webhook，并转发给 Webhook 运行时。"
+  }
+}

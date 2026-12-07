@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gitea webhooks",
+    "description": "Verify signed Gitea HTTP webhooks and forward them to the Webhook service."
+  }
+}

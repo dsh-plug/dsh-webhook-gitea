@@ -1,0 +1,35 @@
+# Opt-in Gitea webhook overlay over the shipped Web composition. The second
+# WebServer lives in an isolated realm so exposing it never exposes the UI API.
+
+- insert:
+    - id: webhook-runtime
+      name: '@deepseek-ai/dsh-webhook'
+
+    - id: gitea-review-rule
+      name: './gitea-review-rule.mjs'
+      config:
+        source: primary-gitea
+        repository: acme/widgets
+        workspacePath: !!js process.env.DSH_GITEA_REVIEW_WORKSPACE ?? process.cwd()
+        agentPreset: standard
+        permissionPreset: read-only
+
+    - id: gitea-webhook-ingress
+      name: cordis:group
+      group: true
+      isolate:
+        webServer: true
+      config:
+        - id: gitea-webhook-server
+          name: '@deepseek-ai/dsh-host-webserver'
+          config:
+            host: '127.0.0.1'
+            port: !!js Number(process.env.DSH_GITEA_WEBHOOK_PORT ?? 3081)
+
+        - id: gitea-webhook-adapter
+          name: 'dsh-webhook-gitea'
+          config:
+            source: primary-gitea
+            path: /gitea
+            secretEnv: DSH_GITEA_WEBHOOK_SECRET
+            maxBodyBytes: 1048576

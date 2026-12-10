@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitea-connector",
-  "version": "0.1.0",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "Guided Gitea connection for DeepSeek Harness: wizard, webhook provisioning, and config-driven review Sessions",
@@ -18,6 +18,8 @@
     "src",
     "locale",
     "cordis.patch.yml",
+    "scripts",
+    "docs",
     "README.md"
   ],
   "dsh": {

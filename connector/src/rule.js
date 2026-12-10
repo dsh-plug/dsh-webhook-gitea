@@ -23,9 +23,11 @@ export function substitute(template, values) {
 export function mappingMatches(mapping, owner, fullName, event) {
   if (!mapping.enabled) return false
   if (!mapping.events.includes(event.name)) return false
+  // Only events that carry an action are subject to the action filter. A push
+  // has no action, so filtering it here silently dropped every push event.
   if (mapping.actions.length > 0) {
     const action = event.payload?.action
-    if (typeof action !== 'string' || !mapping.actions.includes(action)) return false
+    if (typeof action === 'string' && !mapping.actions.includes(action)) return false
   }
   if (event.name === 'pull_request' && mapping.onlyNonDraft) {
     if (event.payload?.pull_request?.draft === true) return false
@@ -34,6 +36,20 @@ export function mappingMatches(mapping, owner, fullName, event) {
     ? mapping.match.value === owner
     : mapping.match.value === fullName
 }
+
+/**
+ * The machine-readable contract the writeback parses. It is appended to every
+ * prompt while a mapping has `commentOnPr` enabled, so a custom template never
+ * has to remember it.
+ */
+export const FINDINGS_CONTRACT = [
+  '最后必须输出一段机器可读的结论，放在回复末尾，围栏语言固定为 dsh-review：',
+  '```dsh-review',
+  '{"verdict":"comment","summary":"一句话总评","findings":[{"path":"仓库内相对路径","line":123,"severity":"high|medium|low","body":"问题与修复建议"}]}',
+  '```',
+  '要求：path 必须是仓库内相对路径；line 必须是新文件中的绝对行号；',
+  '没有发现可验证的问题时 findings 用空数组；只报告有证据的问题，不要凑数。',
+].join('\n')
 
 /** The default pull-request review prompt. */
 function reviewPrompt(values) {
@@ -74,6 +90,8 @@ export function sessionRequestFor(mapping, event, values) {
     ? (isPullRequest ? reviewPrompt(values) : genericPrompt(values))
     : substitute(mapping.promptTemplate, values)
 
+  const withContract = mapping.commentOnPr === false ? prompt : `${prompt}\n\n${FINDINGS_CONTRACT}`
+
   return {
     workspacePath: values.workspace,
     agentPreset: mapping.agentPreset,
@@ -81,6 +99,6 @@ export function sessionRequestFor(mapping, event, values) {
     title: isPullRequest
       ? `Review ${values.full_name}#${values.number}`
       : `Gitea ${event.name} ${values.full_name}`,
-    prompt,
+    prompt: withContract,
   }
 }

@@ -23,15 +23,29 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SRC = resolve(HERE, '..')
 
-/** Files that belong to the package. */
-const INCLUDE = ['src', 'locale', 'scripts', 'cordis.patch.yml', 'package.json', 'README.md']
+/**
+ * Files that belong to the package, read from the manifest so this list cannot
+ * drift from what `npm pack` ships.
+ */
+function manifestFiles(root) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    // `package.json` is always part of the package, so `files` never lists it.
+    const always = ['package.json']
+    return Array.isArray(manifest.files) && manifest.files.length > 0
+      ? [...always, ...manifest.files]
+      : [...always, 'src', 'locale', 'cordis.patch.yml', 'README.md']
+  } catch {
+    return ['src', 'locale', 'cordis.patch.yml', 'package.json', 'README.md']
+  }
+}
 
 /** Never copied into the repo or the profile. */
 const SKIP_DIRS = new Set(['node_modules', 'lib'])
@@ -82,7 +96,7 @@ function require_(condition, message) {
 function copyInto(target, label) {
   mkdirSync(target, { recursive: true })
   let copied = 0
-  for (const entry of INCLUDE) {
+  for (const entry of manifestFiles(SRC)) {
     const from = join(SRC, entry)
     if (!existsSync(from)) continue
     cpSync(from, join(target, entry), {

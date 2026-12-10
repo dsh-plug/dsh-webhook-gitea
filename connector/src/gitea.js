@@ -137,6 +137,23 @@ export function createGiteaClient(options) {
       }
     },
 
+    /** Post one pull-request review, optionally carrying inline comments. */
+    createPullReview: (baseUrl, owner, repo, index, payload) =>
+      request(
+        baseUrl,
+        'POST',
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${index}/reviews`,
+        payload,
+      ),
+    /** Post one plain issue comment on a pull request. */
+    createIssueComment: (baseUrl, owner, repo, index, body) =>
+      request(
+        baseUrl,
+        'POST',
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${index}/comments`,
+        { body },
+      ),
+
     /** Ask Gitea to send one test delivery to an existing hook. */
     testRepoHook: (baseUrl, owner, repo, id) =>
       request(baseUrl, 'POST', `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/hooks/${id}/tests`),

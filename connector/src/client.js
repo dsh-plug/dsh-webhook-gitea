@@ -93,6 +93,19 @@ window.__ModuleLoader__.load({
       mono: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px' },
     }
 
+    /**
+     * Turn a bare transport failure into something actionable. The Host half
+     * answers an unknown endpoint with "no route for …", which really means the
+     * page is newer than the running process.
+     */
+    function explainError(error) {
+      var message = (error && error.message) ? error.message : String(error)
+      if (/no route for/i.test(message)) {
+        return message + '　——　Host 端没有这个接口：插件文件已更新，但 DSH 尚未重启。请重启 DSH 后再试。'
+      }
+      return message
+    }
+
     /** Merge two style objects. React rejects a `style` string, so never concatenate. */
     function merge(base, extra) { return Object.assign({}, base, extra) }
 
@@ -191,6 +204,10 @@ window.__ModuleLoader__.load({
       var token = tokenState[0]
       var setToken = tokenState[1]
 
+      var botTokenState = React.useState('')
+      var botToken = botTokenState[0]
+      var setBotToken = botTokenState[1]
+
       var mappingsState = React.useState([])
       var mappings = mappingsState[0]
       var setMappings = mappingsState[1]
@@ -231,7 +248,7 @@ window.__ModuleLoader__.load({
           setMappings(payload.config.mappings)
           checkWorkspaces(payload.config.mappings)
         }).catch(function (error) {
-          if (alive) setMessage({ kind: 'error', text: '读取配置失败：' + error.message })
+          if (alive) setMessage({ kind: 'error', text: '读取配置失败：' + explainError(error) })
         })
         return function () { alive = false }
       }, [])
@@ -246,7 +263,7 @@ window.__ModuleLoader__.load({
           return result
         }).catch(function (error) {
           setBusy('')
-          report('error', error.message)
+          report('error', explainError(error))
           throw error
         })
       }
@@ -259,12 +276,14 @@ window.__ModuleLoader__.load({
               baseUrl: baseUrl,
               publicBaseUrl: publicBaseUrl,
               token: token,
+              botToken: botToken,
               mappings: mappings,
             },
           }).then(function (payload) {
             setConfig(payload)
             setMappings(payload.config.mappings)
             setToken('')
+            setBotToken('')
             checkWorkspaces(payload.config.mappings)
             report('success', '配置已保存')
             return payload
@@ -326,6 +345,7 @@ window.__ModuleLoader__.load({
 
       var tokenInfo = config && config.credentials ? config.credentials.token : null
       var secretInfo = config && config.credentials ? config.credentials.secret : null
+      var botTokenInfo = config && config.credentials ? config.credentials.botToken : null
 
       function toggleMapping(id) {
         setExpanded(function (current) {
@@ -391,7 +411,7 @@ window.__ModuleLoader__.load({
           .catch(function (error) {
             setPicker(function (current) {
               if (current === null) return null
-              return Object.assign({}, current, { loading: false, error: error.message })
+              return Object.assign({}, current, { loading: false, error: explainError(error) })
             })
           })
       }
@@ -412,7 +432,7 @@ window.__ModuleLoader__.load({
           })
           .catch(function (error) {
             setPicker(function (current) {
-              return current === null ? null : Object.assign({}, current, { error: error.message })
+              return current === null ? null : Object.assign({}, current, { error: explainError(error) })
             })
           })
       }
@@ -577,6 +597,14 @@ window.__ModuleLoader__.load({
                       options: PRESET_CHOICES.map(function (name) { return [name, name] }),
                       onChange: function (value) { updateMapping(mapping.id, { permissionPreset: value }) },
                     })),
+                  h(Field, { label: '写回 PR' },
+                    h('label', { style: merge(S.label, { display: 'flex', alignItems: 'center', gap: '6px', paddingTop: '8px' }) },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: mapping.commentOnPr !== false,
+                        onChange: function (event) { updateMapping(mapping.id, { commentOnPr: event.target.checked }) },
+                      }),
+                      '评审后自动评论')),
                   h(Field, { label: '仅非 draft PR' },
                     h('label', { style: merge(S.label, { display: 'flex', alignItems: 'center', gap: '6px', paddingTop: '8px' }) },
                       h('input', {
@@ -687,7 +715,25 @@ window.__ModuleLoader__.load({
             : h('div', { style: Object.assign({}, S.note, { color: C.warn }) }, 'webhook 密钥：尚未生成（安装 webhook 时自动生成）')),
 
         h('div', { style: S.card },
-          h('div', { style: S.cardTitle }, '3 · 映射'),
+          h('div', { style: S.cardTitle }, '3 · 评审机器人'),
+          h('div', { style: S.cardHint }, '评审结论以这个账号的身份写回 PR。它需要仓库的 write 权限，令牌至少要 write:repository。留空则退回用上面的账号发表评论。'),
+          h('div', { style: S.row },
+            h(Field, { label: '机器人令牌' },
+              h(TextInput, {
+                value: botToken,
+                type: 'password',
+                placeholder: botTokenInfo && botTokenInfo.configured
+                  ? '已配置（留空则不修改）'
+                  : '粘贴 dsh-reviewer 的令牌',
+                onChange: setBotToken,
+              }))),
+          h('div', { style: merge(S.note, { color: botTokenInfo && botTokenInfo.configured ? C.success : C.dim }) },
+            botTokenInfo && botTokenInfo.configured
+              ? '机器人令牌：已配置 ' + (botTokenInfo.masked || '')
+              : '机器人令牌：未配置')),
+
+        h('div', { style: S.card },
+          h('div', { style: S.cardTitle }, '4 · 映射'),
           h('div', { style: S.cardHint }, '把组织或仓库映射到本地工作区。工作区模板支持 {owner}、{repo}、{full_name}；目录不存在时该事件会被跳过并记录日志。'),
           mappings.map(renderMapping),
           h('div', { style: S.row },

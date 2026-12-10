@@ -21,6 +21,7 @@ import { WebhookRuleId } from '@deepseek-ai/dsh-webhook'
 import { createStore } from './config.js'
 import { mappingMatches, sessionRequestFor, substitute } from './rule.js'
 import { GiteaError, createGiteaClient, normalizeBaseUrl } from './gitea.js'
+import { extractMetadata, findingsBlock, messageText, normalizeFindings, parseFindings, reviewBody } from './writeback.js'
 
 export const name = 'gitea-connector'
 
@@ -33,6 +34,10 @@ export const ROUTE_PREFIX = '/gitea-connector/api'
 /** Credential reference names this connector owns. */
 const TOKEN_REF = credentialRef('DSH_GITEA_TOKEN')
 const SECRET_REF = credentialRef('DSH_GITEA_WEBHOOK_SECRET')
+const BOT_TOKEN_REF = credentialRef('DSH_GITEA_BOT_TOKEN')
+
+/** Identity the rule registers under; also tags every Session it creates. */
+const RULE_ID = 'gitea-connector-rule'
 
 /** Request body ceiling for the wizard's JSON calls. */
 const MAX_BODY_BYTES = 256 * 1024
@@ -44,7 +49,7 @@ const MAX_BODY_BYTES = 256 * 1024
  */
 function registerRule(ctx, store) {
   ctx.effect(() => ctx.webhookRuntime.register({
-    id: WebhookRuleId('gitea-connector-rule'),
+    id: WebhookRuleId(RULE_ID),
     kind: 'gitea',
     run(delivery, signal) {
       const config = store.read()
@@ -82,6 +87,7 @@ function registerRule(ctx, store) {
         workspace,
         metadata: {
           provider: 'gitea',
+          baseUrl: config.baseUrl,
           repository: fullName,
           event: event.name,
           eventType: event.eventType,
@@ -142,6 +148,31 @@ async function ensureSecret(ctx) {
 }
 
 /**
+ * Validate an externally reachable base URL.
+ *
+ * `new URL` rejects out-of-range ports such as `:238001`, which is exactly the
+ * kind of typo a hand-typed callback address invites. Catching it at save time
+ * beats discovering it from a failed webhook delivery later.
+ * @param value - candidate address.
+ * @returns the address without a trailing slash.
+ * @throws {GiteaError} when it is not an http(s) URL with a usable port.
+ */
+function requirePublicBaseUrl(value) {
+  const text = String(value ?? '').trim().replace(/\/+$/, '')
+  if (text === '') return ''
+  let parsed
+  try {
+    parsed = new URL(text)
+  } catch {
+    throw new GiteaError(400, `回调基址不是合法 URL：${text}（检查端口是否超出 1-65535）`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new GiteaError(400, '回调基址必须使用 http 或 https')
+  }
+  return text
+}
+
+/**
  * Build the wizard API handler.
  * @param ctx - plugin context.
  * @param store - configuration store.
@@ -151,8 +182,10 @@ function createApiHandler(ctx, store, gitea) {
   /** The payload Gitea needs for one mapping's webhook. */
   function hookPayload(config, mapping, secret) {
     const base = config.publicBaseUrl !== '' ? config.publicBaseUrl : config.baseUrl
-    if (base === '') throw new GiteaError(400, 'Set a public base URL before installing a webhook')
-    const url = `${base.replace(/\/+$/, '')}${config.listen.path}`
+    if (base === '') throw new GiteaError(400, '安装 webhook 前请先填写对外可达地址')
+    const trimmed = requirePublicBaseUrl(base)
+    // A base that already ends with the route path must not get it twice.
+    const url = trimmed.endsWith(config.listen.path) ? trimmed : `${trimmed}${config.listen.path}`
     return {
       url,
       payload: {
@@ -189,6 +222,7 @@ function createApiHandler(ctx, store, gitea) {
             config,
             credentials: {
               token: await describe(ctx, TOKEN_REF),
+              botToken: await describe(ctx, BOT_TOKEN_REF),
               secret: await describe(ctx, SECRET_REF),
             },
             storePath: store.path,
@@ -200,10 +234,14 @@ function createApiHandler(ctx, store, gitea) {
           if (typeof body.token === 'string' && body.token.trim() !== '') {
             await ctx.credentials.set(TOKEN_REF, body.token.trim())
           }
+          if (typeof body.botToken === 'string' && body.botToken.trim() !== '') {
+            await ctx.credentials.set(BOT_TOKEN_REF, body.botToken.trim())
+          }
           if (body.clearToken === true) await ctx.credentials.unset(TOKEN_REF)
+          if (body.clearBotToken === true) await ctx.credentials.unset(BOT_TOKEN_REF)
           const patch = {}
           if (body.baseUrl !== undefined) patch.baseUrl = normalizeBaseUrl(body.baseUrl)
-          if (body.publicBaseUrl !== undefined) patch.publicBaseUrl = String(body.publicBaseUrl).trim()
+          if (body.publicBaseUrl !== undefined) patch.publicBaseUrl = requirePublicBaseUrl(body.publicBaseUrl)
           if (body.mappings !== undefined) patch.mappings = body.mappings
           const config = store.merge(patch)
           return sendJson(response, 200, {
@@ -211,6 +249,7 @@ function createApiHandler(ctx, store, gitea) {
             config,
             credentials: {
               token: await describe(ctx, TOKEN_REF),
+              botToken: await describe(ctx, BOT_TOKEN_REF),
               secret: await describe(ctx, SECRET_REF),
             },
           })
@@ -279,7 +318,9 @@ function createApiHandler(ctx, store, gitea) {
 
           const secret = await ensureSecret(ctx)
           const { url: hookUrl, payload } = hookPayload(config, mapping, secret)
-          const existing = config.hooks.find(hook => hook.mappingId === mapping.id)
+          const stored = config.hooks.find(hook => hook.mappingId === mapping.id)
+          // A hook id only means anything on the instance that issued it.
+          const existing = stored !== undefined && stored.baseUrl === config.baseUrl ? stored : undefined
           const edit = existing?.hookId !== undefined
 
           let hook
@@ -300,6 +341,7 @@ function createApiHandler(ctx, store, gitea) {
           }
 
           const next = recordHook(config, {
+            baseUrl: config.baseUrl,
             mappingId: mapping.id,
             scope,
             target: mapping.match.value,
@@ -314,7 +356,9 @@ function createApiHandler(ctx, store, gitea) {
           const body = await readJson(request)
           const config = store.read()
           const hook = config.hooks.find(candidate => candidate.mappingId === body.mappingId)
-          if (hook?.hookId === undefined) throw new GiteaError(404, 'install the webhook before sending a test delivery')
+          if (hook?.hookId === undefined || hook.baseUrl !== config.baseUrl) {
+            throw new GiteaError(404, 'install the webhook on this Gitea instance before sending a test delivery')
+          }
           if (hook.scope === 'org') {
             await gitea.testOrgHook(config.baseUrl, hook.target, hook.hookId)
           } else if (hook.scope === 'user') {
@@ -331,7 +375,7 @@ function createApiHandler(ctx, store, gitea) {
           const body = await readJson(request)
           const config = store.read()
           const hook = config.hooks.find(candidate => candidate.mappingId === body.mappingId)
-          if (hook?.hookId !== undefined) {
+          if (hook?.hookId !== undefined && hook.baseUrl === config.baseUrl) {
             try {
               if (hook.scope === 'org') {
                 await gitea.deleteOrgHook(config.baseUrl, hook.target, hook.hookId)
@@ -422,11 +466,130 @@ function createApiHandler(ctx, store, gitea) {
   }
 }
 
+/**
+ * Post the agent's findings back to the pull request.
+ *
+ * The runtime deliberately does not wait for or inspect an Agent's answer, so
+ * this follows the Session log instead: the rule stamps its metadata into the
+ * prompt, the first user message carries it back, and `turn/end` is the moment
+ * the answer is complete.
+ * @param ctx - plugin context.
+ * @param store - configuration store.
+ * @param botGitea - client that authenticates as the review bot.
+ */
+function registerWriteback(ctx, store, botGitea) {
+  /** sessionId → the pull request this Session reviews. */
+  const pending = new Map()
+  /** sessionId → the assistant text accumulated for the current turn. */
+  const answers = new Map()
+
+  async function postReview(meta, answer) {
+    const config = store.read()
+    const mapping = config.mappings.find(candidate => candidate.id === meta.mappingId)
+    if (mapping === undefined || mapping.commentOnPr === false) return
+    if (meta.baseUrl !== '' && meta.baseUrl !== config.baseUrl) {
+      ctx.logger?.warn?.(`gitea-connector: skipping writeback for ${meta.owner}/${meta.repo}#${meta.number}; it belongs to ${meta.baseUrl}, now configured as ${config.baseUrl}`)
+      return
+    }
+    if (meta.deliveryId !== '' && config.reviews.some(entry => entry.deliveryId === meta.deliveryId)) return
+
+    const parsed = parseFindings(answer)
+    if (parsed === undefined) {
+      // "Never produced a block" and "produced one we cannot read" need
+      // different fixes, so they must not share one message.
+      ctx.logger?.warn?.(findingsBlock(answer) === undefined
+        ? `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced no dsh-review block`
+        : `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced a dsh-review block that could not be parsed`)
+      return
+    }
+
+    const { summary, comments } = normalizeFindings(parsed)
+    const review = await botGitea.createPullReview(config.baseUrl, meta.owner, meta.repo, meta.number, {
+      event: 'COMMENT',
+      body: reviewBody(summary, comments.length),
+      ...(meta.headSha === '' ? {} : { commit_id: meta.headSha }),
+      comments: comments.map(comment => ({ path: comment.path, body: comment.body, new_position: comment.line })),
+    })
+
+    store.merge({
+      reviews: [...config.reviews.slice(-200), {
+        deliveryId: meta.deliveryId,
+        mappingId: meta.mappingId,
+        target: `${meta.owner}/${meta.repo}#${meta.number}`,
+        reviewId: review?.id,
+        comments: comments.length,
+        at: Date.now(),
+      }],
+    })
+    ctx.logger?.info?.(`gitea-connector: posted review ${review?.id} on ${meta.owner}/${meta.repo}#${meta.number}`)
+  }
+
+  function handle(sessionId, event) {
+    switch (event?.type) {
+      case 'user/message': {
+        if (event.data?.source?.ruleId !== RULE_ID) return
+        const meta = extractMetadata(messageText(event.data?.content))
+        const fullName = typeof meta?.repository === 'string' ? meta.repository : ''
+        const number = Number(meta?.number)
+        if (!fullName.includes('/') || !Number.isInteger(number) || number <= 0) return
+        pending.set(sessionId, {
+          owner: fullName.slice(0, fullName.indexOf('/')),
+          repo: fullName.slice(fullName.indexOf('/') + 1),
+          number,
+          headSha: String(meta?.headSha ?? ''),
+          deliveryId: String(meta?.deliveryId ?? ''),
+          mappingId: String(meta?.mappingId ?? ''),
+          baseUrl: String(meta?.baseUrl ?? ''),
+        })
+        answers.set(sessionId, '')
+        return
+      }
+      case 'assistant/message': {
+        if (!pending.has(sessionId)) return
+        answers.set(sessionId, `${answers.get(sessionId) ?? ''}\n${messageText(event.data?.message?.content)}`)
+        return
+      }
+      case 'turn/end': {
+        const meta = pending.get(sessionId)
+        if (meta === undefined) return
+        const answer = answers.get(sessionId) ?? ''
+        pending.delete(sessionId)
+        answers.delete(sessionId)
+        postReview(meta, answer).catch(error => {
+          ctx.logger?.warn?.(`gitea-connector: writeback failed: ${error.message}`)
+        })
+      }
+    }
+  }
+
+  ctx.effect(
+    () => ctx.on('session/event', (session, event) => {
+      // Session exposes `id`; there is no `sessionId` property.
+      const sessionId = String(session?.id ?? '')
+      if (sessionId === '') return
+      try {
+        handle(sessionId, event)
+      } catch (error) {
+        ctx.logger?.warn?.(`gitea-connector: writeback event failed: ${error.message}`)
+      }
+    }),
+    'gitea-connector: writeback',
+  )
+}
+
 export function apply(ctx) {
   const dshHome = process.env.DSH_HOME ?? `${homedir()}/.dsh`
   const store = createStore(dshHome)
   const gitea = createGiteaClient({
     token: async () => (await ctx.credentials.resolve(TOKEN_REF))?.value,
+  })
+  // Writeback authenticates as the review bot, falling back to the user token.
+  const botGitea = createGiteaClient({
+    token: async () => {
+      const bot = await ctx.credentials.resolve(BOT_TOKEN_REF)
+      if (bot !== undefined && bot.value !== '') return bot.value
+      return (await ctx.credentials.resolve(TOKEN_REF))?.value
+    },
   })
   const handler = createApiHandler(ctx, store, gitea)
 
@@ -435,6 +598,7 @@ export function apply(ctx) {
     'gitea-connector: api',
   )
   registerRule(ctx, store)
+  registerWriteback(ctx, store, botGitea)
 
   ctx.logger?.info?.(`gitea-connector: api at ${ROUTE_PREFIX}, config at ${store.path}`)
 }

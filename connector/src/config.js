@@ -23,6 +23,7 @@ export function emptyConfig() {
     listen: { host: '127.0.0.1', port: 3081, path: '/gitea' },
     mappings: [],
     hooks: [],
+    reviews: [],
   }
 }
 
@@ -43,6 +44,7 @@ export function normalizeMapping(input) {
       : ['pull_request'],
     actions: Array.isArray(input?.actions) ? input.actions.map(String) : [],
     onlyNonDraft: input?.onlyNonDraft !== false,
+    commentOnPr: input?.commentOnPr !== false,
     promptTemplate: typeof input?.promptTemplate === 'string' ? input.promptTemplate : '',
   }
 }
@@ -63,6 +65,7 @@ export function normalizeConfig(input) {
     },
     mappings: Array.isArray(source.mappings) ? source.mappings.map(normalizeMapping) : [],
     hooks: Array.isArray(source.hooks) ? source.hooks : [],
+    reviews: Array.isArray(source.reviews) ? source.reviews : [],
   }
 }
 

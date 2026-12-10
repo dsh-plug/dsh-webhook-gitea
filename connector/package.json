@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitea-connector",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "description": "Guided Gitea connection for DeepSeek Harness: wizard, webhook provisioning, and config-driven review Sessions",

@@ -21,7 +21,7 @@ import { WebhookRuleId } from '@deepseek-ai/dsh-webhook'
 import { createStore } from './config.js'
 import { mappingMatches, sessionRequestFor, substitute } from './rule.js'
 import { GiteaError, createGiteaClient, normalizeBaseUrl } from './gitea.js'
-import { extractMetadata, messageText, normalizeFindings, parseFindings, reviewBody } from './writeback.js'
+import { extractMetadata, findingsBlock, messageText, normalizeFindings, parseFindings, reviewBody } from './writeback.js'
 
 export const name = 'gitea-connector'
 
@@ -495,7 +495,11 @@ function registerWriteback(ctx, store, botGitea) {
 
     const parsed = parseFindings(answer)
     if (parsed === undefined) {
-      ctx.logger?.warn?.(`gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced no dsh-review block`)
+      // "Never produced a block" and "produced one we cannot read" need
+      // different fixes, so they must not share one message.
+      ctx.logger?.warn?.(findingsBlock(answer) === undefined
+        ? `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced no dsh-review block`
+        : `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced a dsh-review block that could not be parsed`)
       return
     }
 

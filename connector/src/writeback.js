@@ -20,23 +20,98 @@ export const LIMITS = {
 const FENCE = /```dsh-review[ \t]*\r?\n([\s\S]*?)```/g
 
 /**
- * Extract the findings object from one assistant answer.
+ * The last fenced block in one answer, unparsed.
+ *
+ * Callers use it to tell "the model never produced a block" from "it produced
+ * one this module could not read", which are very different failures.
  * @param text - the answer as the model produced it.
- * @returns the parsed object, or undefined when absent or malformed.
+ * @returns the block body, or undefined.
  */
-export function parseFindings(text) {
+export function findingsBlock(text) {
   if (typeof text !== 'string' || text === '') return undefined
   let last
   let match
   FENCE.lastIndex = 0
   while ((match = FENCE.exec(text)) !== null) last = match[1]
-  if (last === undefined) return undefined
-  try {
-    const parsed = JSON.parse(last.trim())
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
-  } catch {
-    return undefined
+  return last === undefined ? undefined : last.trim()
+}
+
+/**
+ * Escape quotes and control characters a model left raw inside a JSON string.
+ *
+ * Models routinely quote prose with `"` while emitting JSON, which terminates
+ * the string early and makes the whole block unreadable. A `"` only ends a
+ * string when the next non-space character is structural, so anything else is
+ * treated as content.
+ * @param text - candidate JSON.
+ * @returns the same JSON with inner quotes and control characters escaped.
+ */
+function repairStrings(text) {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (!inString) {
+      out += ch
+      if (ch === '"') inString = true
+      continue
+    }
+    if (ch === '\\') {
+      out += ch + (text[i + 1] ?? '')
+      i += 1
+      continue
+    }
+    if (ch === '\n') { out += '\\n'; continue }
+    if (ch === '\r') { out += '\\r'; continue }
+    if (ch === '\t') { out += '\\t'; continue }
+    if (ch === '"') {
+      let j = i + 1
+      while (j < text.length && /\s/.test(text[j])) j += 1
+      const next = text[j]
+      if (next === undefined || ',}]:'.includes(next)) {
+        out += ch
+        inString = false
+      } else {
+        out += '\\"'
+      }
+      continue
+    }
+    out += ch
   }
+  return out
+}
+
+/** Drop commas that precede a closing bracket. */
+function dropTrailingCommas(text) {
+  return text.replace(/,\s*([}\]])/g, '$1')
+}
+
+/**
+ * Parse one block, tolerating the two mistakes models actually make.
+ * @param block - the fenced block body.
+ * @returns the parsed object, or undefined.
+ */
+function coerceBlock(block) {
+  const candidates = [block, dropTrailingCommas(repairStrings(block))]
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    } catch {
+      // try the repaired form
+    }
+  }
+  return undefined
+}
+
+/**
+ * Extract the findings object from one assistant answer.
+ * @param text - the answer as the model produced it.
+ * @returns the parsed object, or undefined when absent or malformed.
+ */
+export function parseFindings(text) {
+  const block = findingsBlock(text)
+  return block === undefined ? undefined : coerceBlock(block)
 }
 
 /** Truncate without splitting a surrogate pair. */

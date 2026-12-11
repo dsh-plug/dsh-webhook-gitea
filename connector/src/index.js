@@ -483,7 +483,15 @@ function registerWriteback(ctx, store, botGitea) {
   /** sessionId → the assistant text accumulated for the current turn. */
   const answers = new Map()
 
-  async function postReview(meta, answer) {
+  /**
+   * Post the findings for one finalised turn.
+   *
+   * `turn/end` has already parsed the answer and decided whether the Session
+   * needs watching; this only posts and records the result.
+   * @param meta - the pull request this Session reviews.
+   * @param parsed - findings already extracted from the answer.
+   */
+  async function postReview(meta, parsed) {
     const config = store.read()
     const mapping = config.mappings.find(candidate => candidate.id === meta.mappingId)
     if (mapping === undefined || mapping.commentOnPr === false) return
@@ -492,16 +500,6 @@ function registerWriteback(ctx, store, botGitea) {
       return
     }
     if (meta.deliveryId !== '' && config.reviews.some(entry => entry.deliveryId === meta.deliveryId)) return
-
-    const parsed = parseFindings(answer)
-    if (parsed === undefined) {
-      // "Never produced a block" and "produced one we cannot read" need
-      // different fixes, so they must not share one message.
-      ctx.logger?.warn?.(findingsBlock(answer) === undefined
-        ? `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced no dsh-review block`
-        : `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced a dsh-review block that could not be parsed`)
-      return
-    }
 
     const { summary, comments } = normalizeFindings(parsed)
     const review = await botGitea.createPullReview(config.baseUrl, meta.owner, meta.repo, meta.number, {
@@ -552,10 +550,24 @@ function registerWriteback(ctx, store, botGitea) {
       case 'turn/end': {
         const meta = pending.get(sessionId)
         if (meta === undefined) return
+        // An errored turn carries no answer. Keep the association so a retried
+        // turn in the same Session can still report.
+        if (event.data?.reason?.kind === 'error') return
         const answer = answers.get(sessionId) ?? ''
+        const parsed = parseFindings(answer)
+        if (parsed === undefined) {
+          // Nothing usable yet: keep the association so a later turn reports.
+          // "Never produced a block" and "produced one we cannot read" need
+          // different fixes, so they must not share one message.
+          ctx.logger?.warn?.(findingsBlock(answer) === undefined
+            ? `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced no dsh-review block yet`
+            : `gitea-connector: ${meta.owner}/${meta.repo}#${meta.number} produced a dsh-review block that could not be parsed`)
+          return
+        }
+        // Finalise synchronously so a second turn/end cannot start a rival post.
         pending.delete(sessionId)
         answers.delete(sessionId)
-        postReview(meta, answer).catch(error => {
+        postReview(meta, parsed).catch(error => {
           ctx.logger?.warn?.(`gitea-connector: writeback failed: ${error.message}`)
         })
       }
